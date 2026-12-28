@@ -117,7 +117,13 @@ export async function loginMayoristaAction(formData: FormData): Promise<LoginRes
  * vía el doPost del Apps Script (que crea la hoja si no existe). Incluye el
  * costo de envío y, en modo festival, el festival y el día.
  */
-export async function registrarVentaAction(payload: VentaPayload): Promise<VentaResult> {
+export async function registrarVentaAction(
+  password: string,
+  payload: VentaPayload,
+): Promise<VentaResult> {
+  // Las server actions se pueden invocar desde afuera: sin la contraseña de
+  // Raúl cualquiera podría cargar ventas falsas y ensuciar las estadísticas.
+  if (!passwordOk(password)) return { ok: false, error: "Contraseña incorrecta" };
   if (!payload || !Array.isArray(payload.items) || payload.items.length === 0) {
     return { ok: false, error: "La venta no tiene productos" };
   }
@@ -145,9 +151,11 @@ export async function registrarVentaAction(payload: VentaPayload): Promise<Venta
 
 /**
  * Lista los contactos de la hoja ACCESOS_WEB — usado por el panel de Raúl
- * para elegir un número existente al generar un remito.
+ * para elegir un número existente al generar un remito. Pide la contraseña:
+ * son datos personales de los clientes (nombre, celular, ciudad).
  */
-export async function listarAccesosWebAction(): Promise<AccesoWebContacto[]> {
+export async function listarAccesosWebAction(password: string): Promise<AccesoWebContacto[]> {
+  if (!passwordOk(password)) return [];
   return getAccesoWEB();
 }
 
@@ -158,7 +166,12 @@ export async function listarAccesosWebAction(): Promise<AccesoWebContacto[]> {
 export async function obtenerMarkupMinoristaAction(): Promise<number | null> {
   const url = process.env.SHEETS_WEBAPP_URL;
   if (!url) return null;
-  return getMarkupPct(url);
+  try {
+    return await getMarkupPct(url);
+  } catch {
+    // Sin dato: el remito oculta el atajo de "precio minorista"
+    return null;
+  }
 }
 
 export interface AgregarAccesoResult {

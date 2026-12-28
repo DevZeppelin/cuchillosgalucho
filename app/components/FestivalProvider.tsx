@@ -64,9 +64,12 @@ export function FestivalProvider({
 
   const refrescar = useCallback(async () => {
     try {
-      setConfig(await obtenerFestivalAction());
+      const nueva = await obtenerFestivalAction();
+      // null = el sheet no respondió: seguimos con la config que ya teníamos
+      // (no apagar el festival por un corte momentáneo en medio de una venta)
+      if (nueva) setConfig(nueva);
     } catch {
-      // sin conexión: seguimos con la config que ya teníamos
+      // sin conexión: ídem
     }
   }, []);
 

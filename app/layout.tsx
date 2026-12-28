@@ -9,7 +9,7 @@ import { WhatsAppFab } from "@/app/components/WhatsAppFab";
 import { CartDrawer } from "@/app/components/CartDrawer";
 import { FestivalProvider } from "@/app/components/FestivalProvider";
 import { getFestivalConfig } from "@/app/lib/catalogo";
-import { fechaAR } from "@/app/lib/festival";
+import { fechaAR, FESTIVAL_VACIO } from "@/app/lib/festival";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -41,7 +41,7 @@ export default async function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
   // Modo festival: la config viene del sheet (hoja FESTIVAL, cache de 1 min)
-  const festival = await getFestivalConfig();
+  const festival = (await getFestivalConfig()) ?? FESTIVAL_VACIO;
 
   return (
     <html

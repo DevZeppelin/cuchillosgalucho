@@ -32,8 +32,16 @@
  *                     el mismo % que usan los productos normales).
  *                 Ninguno de los dos lleva la etiqueta de material "acero".
  *
- * Si SHEETS_WEBAPP_URL no está definida o la petición falla,
+ * Si SHEETS_WEBAPP_URL no está definida (desarrollo local sin .env),
  * devuelve los productos de demostración (MOCK_PRODUCTS).
+ *
+ * Si el Apps Script falla (caído, cuota, error de Google, hoja vacía), estas
+ * funciones LANZAN el error en vez de inventar datos: Next no publica la
+ * página regenerada y sigue sirviendo la última versión buena (ISR), y en el
+ * próximo pedido vuelve a intentar. Así la web nunca muestra productos demo,
+ * un % minorista equivocado ni apaga el festival por un corte momentáneo.
+ * Ojo: si el Apps Script falla justo durante un deploy, el build de Vercel
+ * falla y queda online el deploy anterior (alcanza con volver a deployar).
  */
 
 import { MOCK_PRODUCTS } from "./products";
@@ -44,15 +52,40 @@ const PLACEHOLDER_IMG = "/logo.png";
 // Precio máximo plausible — celdas con valores > a este son errores de Excel
 const MAX_PRECIO = 5_000_000;
 
+// Errores de fórmula de Google Sheets que pueden aparecer en una celda
+const ERROR_SHEETS_RE = /#(ref!|n\/a|value!|div\/0!|error!|name\?|num!|null!)/i;
+
 // Cuánto tiempo se cachea la respuesta del Apps Script antes de volver a
-// pedirla (Next "Data Cache"). Si el Apps Script responde vacío o falla una
-// vez (cold start, quota momentánea), ese resultado quedaba cacheado hasta
-// 1h — la web se veía "trabada" en los productos demo todo ese rato. Con una
-// ventana corta, un hiccup transitorio se autocorrige en minutos.
+// pedirla (Next "Data Cache"): un cambio de precios en el Sheet tarda como
+// mucho esto en verse en la web.
 const REVALIDATE_SECONDS = 300;
 
-// % de ganancia minorista si no se puede leer COSTOS!M5 del sheet
-const MARKUP_PCT_DEFAULT = 90;
+// Tags de cache: el panel de Raúl los invalida (updateTag) cuando cambia el %
+// minorista ("precios") o actualiza el dólar, que recalcula TOTAL ("catalogo").
+export const PRECIOS_TAG = "precios";
+export const CATALOGO_TAG = "catalogo";
+
+// Pide JSON al Apps Script. Si falla (red, HTTP distinto de 200, o una
+// respuesta que no es JSON, como la página de error HTML de Google), espera
+// un segundo y reintenta una vez con otra URL: con la misma, Next devolvería
+// la respuesta fallida (memoriza los fetch del render y cachea las 200). El
+// Apps Script ignora el parámetro "reintento". Si vuelve a fallar, lanza.
+async function pedirJson(url, init) {
+  try {
+    return await pedirJsonUnaVez(url, init);
+  } catch (err) {
+    console.warn("[catalogo] Falló el Apps Script, reintento:", err?.message ?? err);
+    await new Promise((r) => setTimeout(r, 1000));
+    const sep = url.includes("?") ? "&" : "?";
+    return pedirJsonUnaVez(`${url}${sep}reintento=1`, init);
+  }
+}
+
+async function pedirJsonUnaVez(url, init) {
+  const res = await fetch(url, init);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
 
 // Normaliza clave de columna: "precioMayorista" → "preciomayorista"
 function nk(k) {
@@ -243,7 +276,7 @@ const ID_PIEDRA_GRANDE = "222";
 const RECARGO_PIEDRA_GRANDE_PCT = 56;
 const RECARGO_PIEDRA_PCT = 50;
 
-function rowToProduct(rawRow, index, markupPct = MARKUP_PCT_DEFAULT) {
+function rowToProduct(rawRow, index, markupPct) {
   // Normalizar todas las claves
   const row = {};
   for (const [k, v] of Object.entries(rawRow)) {
@@ -352,19 +385,17 @@ function rowToProduct(rawRow, index, markupPct = MARKUP_PCT_DEFAULT) {
 
 /**
  * Lee el % de ganancia minorista (hoja COSTOS, celda M5) vía ?config=precios.
- * Si falla o el valor no es válido, usa MARKUP_PCT_DEFAULT.
+ * Si falla o el valor no es válido, lanza (nunca inventa un %).
  */
 export async function getMarkupPct(url) {
-  try {
-    const res = await fetch(`${url}?config=precios`, { next: { revalidate: REVALIDATE_SECONDS } });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const raw = await res.json();
-    const pct = toNumber(raw?.markupPct);
-    if (pct > 0) return pct;
-  } catch (err) {
-    console.error("[catalogo] No se pudo leer el markup (COSTOS!M5):", err?.message ?? err);
+  const raw = await pedirJson(`${url}?config=precios`, {
+    next: { revalidate: REVALIDATE_SECONDS, tags: [PRECIOS_TAG] },
+  });
+  const pct = toNumber(raw?.markupPct);
+  if (!(pct > 0)) {
+    throw new Error(`% minorista inválido en COSTOS!M5: ${JSON.stringify(raw?.markupPct ?? raw?.error ?? null)}`);
   }
-  return MARKUP_PCT_DEFAULT;
+  return pct;
 }
 
 // Tag de cache de la config del festival: guardarFestivalAction lo invalida
@@ -377,31 +408,67 @@ const FESTIVAL_REVALIDATE_SECONDS = 60;
 
 /**
  * Lee la config del modo festival (hoja FESTIVAL) vía ?config=festival.
- * Con `fresh: true` saltea la cache (panel de Raúl). Si falla, devuelve el
- * festival desactivado: la web sigue andando con los precios normales.
+ * Si falla, lanza: la web sigue mostrando la última página buena (con el
+ * festival como estaba) en vez de apagarlo por un corte momentáneo. Con
+ * `fresh: true` (panel de Raúl) saltea la cache y, si falla, devuelve null:
+ * Raúl se queda con la config que tenía en pantalla.
  *
  * @param {{ fresh?: boolean }} [opts]
- * @returns {Promise<import("./festival").FestivalConfig>}
+ * @returns {Promise<import("./festival").FestivalConfig | null>}
  */
 export async function getFestivalConfig({ fresh = false } = {}) {
   const url = process.env.SHEETS_WEBAPP_URL;
   if (!url) return FESTIVAL_VACIO;
 
   try {
-    const res = await fetch(
+    const raw = await pedirJson(
       `${url}?config=festival`,
       fresh
         ? { cache: "no-store" }
         : { next: { revalidate: FESTIVAL_REVALIDATE_SECONDS, tags: [FESTIVAL_TAG] } },
     );
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const raw = await res.json();
     // Apps Script viejo (sin ?config=festival) devuelve el inventario: un array
-    if (!raw || Array.isArray(raw) || raw.error) return FESTIVAL_VACIO;
+    if (Array.isArray(raw)) return FESTIVAL_VACIO;
+    if (!raw || typeof raw !== "object" || raw.error) {
+      throw new Error(`Respuesta inválida: ${JSON.stringify(raw?.error ?? raw)}`);
+    }
     return normalizarFestival(raw);
   } catch (err) {
     console.error("[festival] No se pudo leer la config:", err?.message ?? err);
-    return FESTIVAL_VACIO;
+    if (fresh) return null;
+    throw err;
+  }
+}
+
+/**
+ * Config de precios completa para el panel de Raúl, sin cache: % minorista
+ * (COSTOS!M5), dólar (COSTOS!M2) y cuándo se actualizó. null si falla.
+ *
+ * @returns {Promise<{ markupPct: number, dolar: number | null, dolarActualizado: string,
+ *   dolarCotizacionFecha: string, dolarError: string, dolarErrorFecha: string } | null>}
+ */
+export async function getConfigPrecios() {
+  const url = process.env.SHEETS_WEBAPP_URL;
+  if (!url) return null;
+  try {
+    const res = await fetch(`${url}?config=precios`, { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const raw = await res.json();
+    const pct = toNumber(raw?.markupPct);
+    if (!(pct > 0)) throw new Error("markupPct inválido");
+    const dolar = toNumber(raw?.dolar);
+    const str = (v) => (typeof v === "string" ? v : "");
+    return {
+      markupPct: pct,
+      dolar: dolar > 0 ? dolar : null,
+      dolarActualizado: str(raw?.dolarActualizado),
+      dolarCotizacionFecha: str(raw?.dolarCotizacionFecha),
+      dolarError: str(raw?.dolarError),
+      dolarErrorFecha: str(raw?.dolarErrorFecha),
+    };
+  } catch (err) {
+    console.error("[precios] No se pudo leer la config:", err?.message ?? err);
+    return null;
   }
 }
 
@@ -411,29 +478,28 @@ export async function getCatalogo() {
   if (!url) return MOCK_PRODUCTS;
 
   try {
-    const markupPromise = getMarkupPct(url);
-    const res = await fetch(url, { next: { revalidate: REVALIDATE_SECONDS } });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    // En paralelo: inventario y % minorista. Si cualquiera falla, lanza.
+    const [raw, markupPct] = await Promise.all([
+      pedirJson(url, { next: { revalidate: REVALIDATE_SECONDS, tags: [CATALOGO_TAG] } }),
+      getMarkupPct(url),
+    ]);
 
-    const raw = await res.json();
     const rows = Array.isArray(raw)
       ? raw
-      : (raw.data ?? raw.items ?? raw.productos ?? raw.catalogo ?? []);
+      : (raw?.data ?? raw?.items ?? raw?.productos ?? raw?.catalogo ?? []);
 
     if (!Array.isArray(rows) || rows.length === 0) {
-      console.warn("[catalogo] Hoja vacía o formato inesperado — usando datos demo");
-      return MOCK_PRODUCTS;
+      throw new Error(`Hoja vacía o formato inesperado: ${JSON.stringify(raw?.error ?? raw).slice(0, 200)}`);
     }
 
-    const markupPct = await markupPromise;
-
-    return rows
+    const productos = rows
       .filter((r) => r && typeof r === "object")
       .filter((r) => !tieneOrdenCero(r))
       .map((r, i) => rowToProduct(r, i, markupPct))
       .filter((p) => {
-        // Descartar filas con errores de Excel (#REF!, precios imposibles)
-        if (p.nombre.includes("#REF!") || p.nombre.includes("#N/A")) return false;
+        // Descartar filas con errores de Sheets (#REF!, #N/A…) y precios
+        // imposibles. Sin distinguir mayúsculas: el nombre ya pasó a Título.
+        if (ERROR_SHEETS_RE.test(p.nombre)) return false;
         if (p.precio > MAX_PRECIO) return false;
         // Filas sin nombre ni precio (separadores, subtotales, etc.)
         if (p.nombre === "Sin Nombre" && p.precio <= 0) return false;
@@ -441,9 +507,13 @@ export async function getCatalogo() {
       })
       // Respetar la columna ORDEN de la hoja (sin orden → al final)
       .sort((a, b) => (a.orden || Infinity) - (b.orden || Infinity));
+
+    if (productos.length === 0) throw new Error("Ningún producto válido en la hoja");
+    return productos;
   } catch (err) {
+    // Se relanza: Next sigue sirviendo la última versión buena de la página.
     console.error("[catalogo] Error al leer Google Sheet:", err?.message ?? err);
-    return MOCK_PRODUCTS;
+    throw err;
   }
 }
 

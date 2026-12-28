@@ -7,7 +7,8 @@
  * Endpoints:
  *   GET  <url>                      → hoja INVENTARIO (solo columnas públicas)
  *   GET  <url>?sheet=ACCESOS_WEB    → hoja ACCESOS_WEB (clientes mayoristas)
- *   GET  <url>?config=precios       → { markupPct } leído de COSTOS!M5
+ *   GET  <url>?config=precios       → { markupPct, dolar, dolarActualizado, … }
+ *                                      (% minorista de COSTOS!M5 y dólar de COSTOS!M2)
  *   GET  <url>?config=festival      → config del modo festival (hoja FESTIVAL)
  *   POST <url>  body {accion:"venta", …}  → registra una venta en la hoja VENTAS
  *   POST <url>  body {accion:"acceso_web", password, nombre, celular, ciudad}
@@ -16,6 +17,10 @@
  *                                    → guarda la config del modo festival (panel de Raúl)
  *   POST <url>  body {accion:"ventas_listar", password}
  *                                    → devuelve todas las filas de VENTAS (estadísticas)
+ *   POST <url>  body {accion:"markup_guardar", password, markupPct}
+ *                                    → cambia el % minorista (COSTOS!M5) desde el panel
+ *   POST <url>  body {accion:"dolar_actualizar", password}
+ *                                    → actualiza el dólar (COSTOS!M2) en el momento
  *
  *   Solo se sirven por ?sheet= las hojas de SHEETS_PUBLICAS — el resto
  *   (COSTOS, VENTAS, etc.) contienen datos internos y devuelven error.
@@ -89,6 +94,13 @@ var MARKUP_DEFAULT = 90;
 // mantiene al día sola (ver activador en el encabezado de este archivo).
 var CELDA_DOLAR = "M2";
 var URL_DOLAR_API = "https://dolarapi.com/v1/dolares/oficial";
+
+// Propiedades del script donde actualizarDolar() deja registro de cuándo
+// actualizó el dólar (y si falló), para mostrarlo en el panel de Raúl.
+var PROP_DOLAR_ACTUALIZADO = "DOLAR_ACTUALIZADO";          // ISO: cuándo se escribió M2
+var PROP_DOLAR_COTIZACION_FECHA = "DOLAR_COTIZACION_FECHA"; // ISO: fecha de la cotización (API)
+var PROP_DOLAR_ERROR = "DOLAR_ERROR";                      // último error ("" si el último intento anduvo)
+var PROP_DOLAR_ERROR_FECHA = "DOLAR_ERROR_FECHA";
 
 // Columnas de VENTAS. Se escriben por NOMBRE de encabezado (no por posición):
 // si a la hoja le falta alguna (ej: una VENTAS vieja sin ENVIO/FESTIVAL), se
@@ -182,12 +194,57 @@ function doGet(e) {
   return json_(rows);
 }
 
-// Config pública de precios: solo expone el % de markup, nunca la hoja COSTOS
+// Config pública de precios: solo expone el % de markup y el dólar (que es
+// la cotización oficial, pública), nunca el resto de la hoja COSTOS.
 function configPrecios_() {
   var hoja = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_COSTOS);
   var markup = hoja ? Number(hoja.getRange(CELDA_MARKUP).getValue()) : NaN;
   if (isNaN(markup) || markup <= 0) markup = MARKUP_DEFAULT;
-  return json_({ markupPct: markup });
+  var dolar = hoja ? Number(hoja.getRange(CELDA_DOLAR).getValue()) : NaN;
+  var props = PropertiesService.getScriptProperties();
+  return json_({
+    markupPct: markup,
+    dolar: isNaN(dolar) || dolar <= 0 ? null : dolar,
+    dolarActualizado: props.getProperty(PROP_DOLAR_ACTUALIZADO) || "",
+    dolarCotizacionFecha: props.getProperty(PROP_DOLAR_COTIZACION_FECHA) || "",
+    dolarError: props.getProperty(PROP_DOLAR_ERROR) || "",
+    dolarErrorFecha: props.getProperty(PROP_DOLAR_ERROR_FECHA) || "",
+  });
+}
+
+/**
+ * Cambia el % de ganancia minorista (COSTOS!M5) desde el panel de Raúl.
+ * Protegido por contraseña. Si M5 tiene una fórmula no la pisa.
+ * Deja una nota en la celda con quién/cuándo/valor anterior.
+ *
+ * Body esperado (JSON): { accion: "markup_guardar", password, markupPct }
+ */
+function guardarMarkup_(data) {
+  if (!passwordOk_(data.password)) {
+    return json_({ ok: false, error: "Contraseña incorrecta" });
+  }
+  var pct = numeroPct_(data.markupPct);
+  if (pct === null || pct <= 0) {
+    return json_({ ok: false, error: "El % tiene que ser un número mayor a 0" });
+  }
+  var hoja = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_COSTOS);
+  if (!hoja) return json_({ ok: false, error: "No existe la hoja " + SHEET_COSTOS });
+
+  var celda = hoja.getRange(CELDA_MARKUP);
+  if (celda.getFormula()) {
+    return json_({
+      ok: false,
+      error: SHEET_COSTOS + "!" + CELDA_MARKUP + " tiene una fórmula: cambialo directamente en el Sheet",
+    });
+  }
+  var anterior = celda.getValue();
+  celda.setValue(pct);
+  celda.setNote(
+    "Cambiado desde el panel de Raúl el " +
+      Utilities.formatDate(new Date(), "America/Argentina/Buenos_Aires", "dd/MM/yyyy HH:mm") +
+      " (antes: " + anterior + ")"
+  );
+  return json_({ ok: true, markupPct: pct, anterior: anterior });
 }
 
 /**
@@ -196,6 +253,8 @@ function configPrecios_() {
  *   "acceso_web"       → registrarAccesoWeb_   (con contraseña)
  *   "festival_guardar" → guardarFestival_      (con contraseña)
  *   "ventas_listar"    → listarVentas_         (con contraseña)
+ *   "markup_guardar"   → guardarMarkup_        (con contraseña)
+ *   "dolar_actualizar" → actualizarDolar       (con contraseña)
  */
 function doPost(e) {
   var data;
@@ -218,6 +277,13 @@ function doPost(e) {
       return guardarFestival_(data);
     case "ventas_listar":
       return listarVentas_(data);
+    case "markup_guardar":
+      return guardarMarkup_(data);
+    case "dolar_actualizar":
+      if (!passwordOk_(data.password)) {
+        return json_({ ok: false, error: "Contraseña incorrecta" });
+      }
+      return json_(actualizarDolar());
   }
   return json_({ ok: false, error: "Payload inválido" });
 }
@@ -615,10 +681,11 @@ function registrarAccesoWeb_(data) {
  * También se puede correr a mano desde el editor para probarla.
  */
 function actualizarDolar() {
+  var props = PropertiesService.getScriptProperties();
   var hoja = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_COSTOS);
   if (!hoja) {
     Logger.log("[dolar] No existe la hoja " + SHEET_COSTOS);
-    return;
+    return { ok: false, error: "No existe la hoja " + SHEET_COSTOS };
   }
 
   try {
@@ -632,10 +699,23 @@ function actualizarDolar() {
       throw new Error("Respuesta inválida: " + res.getContentText());
     }
     hoja.getRange(CELDA_DOLAR).setValue(venta);
+    var ok = {};
+    ok[PROP_DOLAR_ACTUALIZADO] = new Date().toISOString();
+    ok[PROP_DOLAR_COTIZACION_FECHA] = String((data && data.fechaActualizacion) || "");
+    ok[PROP_DOLAR_ERROR] = "";
+    ok[PROP_DOLAR_ERROR_FECHA] = "";
+    props.setProperties(ok);
     Logger.log("[dolar] Actualizado a " + venta);
+    return { ok: true, dolar: venta };
   } catch (err) {
     // Si la API falla, no tocar la celda: el sheet conserva el último valor válido
-    Logger.log("[dolar] No se pudo actualizar: " + (err && err.message ? err.message : err));
+    var msg = err && err.message ? err.message : String(err);
+    var fallo = {};
+    fallo[PROP_DOLAR_ERROR] = msg.slice(0, 300);
+    fallo[PROP_DOLAR_ERROR_FECHA] = new Date().toISOString();
+    props.setProperties(fallo);
+    Logger.log("[dolar] No se pudo actualizar: " + msg);
+    return { ok: false, error: "No se pudo traer el dólar: " + msg };
   }
 }
 

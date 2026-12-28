@@ -1,7 +1,13 @@
 "use server";
 
 import { updateTag } from "next/cache";
-import { FESTIVAL_TAG, getFestivalConfig } from "@/app/lib/catalogo";
+import {
+  CATALOGO_TAG,
+  FESTIVAL_TAG,
+  getConfigPrecios,
+  getFestivalConfig,
+  PRECIOS_TAG,
+} from "@/app/lib/catalogo";
 import {
   normalizarFestival,
   validarFestival,
@@ -11,8 +17,11 @@ import { errorAppsScript, PASSWORD_ACCESOS, passwordOk, postAppsScript } from "@
 
 /* ── Modo festival ─────────────────────────────────────────────── */
 
-/** Config del festival recién leída del sheet (sin cache). */
-export async function obtenerFestivalAction(): Promise<FestivalConfig> {
+/**
+ * Config del festival recién leída del sheet (sin cache). null si el Apps
+ * Script no respondió: el panel se queda con la config que ya tenía.
+ */
+export async function obtenerFestivalAction(): Promise<FestivalConfig | null> {
   return getFestivalConfig({ fresh: true });
 }
 
@@ -122,5 +131,82 @@ export async function listarVentasAction(password: string): Promise<ListarVentas
   } catch (err) {
     console.error("[ventas] Error al listar ventas:", err);
     return { ok: false, error: "No se pudieron leer las ventas del sheet" };
+  }
+}
+
+/* ── % minorista y dólar ───────────────────────────────────────── */
+
+export interface ConfigPrecios {
+  markupPct: number;            // % minorista sobre mayorista (COSTOS!M5)
+  dolar: number | null;         // dólar oficial venta que usa el sheet (COSTOS!M2)
+  dolarActualizado: string;     // ISO: cuándo el script escribió M2 ("" = sin registro)
+  dolarCotizacionFecha: string; // ISO: fecha de la cotización según la API
+  dolarError: string;           // error del último intento ("" si anduvo)
+  dolarErrorFecha: string;
+}
+
+/** % minorista y dólar actuales, sin cache. null si el Apps Script no respondió. */
+export async function obtenerPreciosAction(): Promise<ConfigPrecios | null> {
+  return getConfigPrecios();
+}
+
+export interface AccionPreciosResult {
+  ok: boolean;
+  error?: string;
+  precios?: ConfigPrecios | null;
+}
+
+/** Cambia el % minorista (COSTOS!M5). Cambia los precios públicos de la web. */
+export async function guardarMarkupAction(
+  password: string,
+  markupPct: number,
+): Promise<AccionPreciosResult> {
+  if (!passwordOk(password)) return { ok: false, error: "Contraseña incorrecta" };
+  const pct = Number(markupPct);
+  if (!Number.isFinite(pct) || pct <= 0 || pct > 500) {
+    return { ok: false, error: "El % tiene que ser un número entre 1 y 500" };
+  }
+
+  try {
+    const data = await postAppsScript<{ ok?: boolean; error?: string }>({
+      accion: "markup_guardar",
+      password: PASSWORD_ACCESOS,
+      markupPct: pct,
+    });
+    if (!data?.ok) {
+      return { ok: false, error: errorAppsScript(data?.error, "El Apps Script rechazó el cambio") };
+    }
+    updateTag(PRECIOS_TAG);
+    return { ok: true, precios: await getConfigPrecios() };
+  } catch (err) {
+    console.error("[precios] Error al guardar el % minorista:", err);
+    return { ok: false, error: "No se pudo guardar el % en el sheet" };
+  }
+}
+
+/** Trae el dólar oficial ahora (lo mismo que hace el activador diario). */
+export async function actualizarDolarAction(password: string): Promise<AccionPreciosResult> {
+  if (!passwordOk(password)) return { ok: false, error: "Contraseña incorrecta" };
+
+  try {
+    const data = await postAppsScript<{ ok?: boolean; error?: string }>({
+      accion: "dolar_actualizar",
+      password: PASSWORD_ACCESOS,
+    });
+    const precios = await getConfigPrecios();
+    if (!data?.ok) {
+      return {
+        ok: false,
+        error: errorAppsScript(data?.error, "No se pudo actualizar el dólar"),
+        precios,
+      };
+    }
+    // El dólar recalcula TOTAL en el sheet: refrescar catálogo y precios
+    updateTag(CATALOGO_TAG);
+    updateTag(PRECIOS_TAG);
+    return { ok: true, precios };
+  } catch (err) {
+    console.error("[precios] Error al actualizar el dólar:", err);
+    return { ok: false, error: "No se pudo actualizar el dólar" };
   }
 }

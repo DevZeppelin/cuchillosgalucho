@@ -8,8 +8,14 @@ import {
   listarAccesosWebAction,
   obtenerMarkupMinoristaAction,
   registrarVentaAction,
+  verificarPasswordRaulAction,
   type VentaResult,
 } from "@/app/mayoristas/actions";
+import {
+  getRaulPassword,
+  guardarRaulPassword,
+  olvidarRaulPassword,
+} from "@/app/lib/raulAuth";
 import type { AccesoWebContacto, CartItem } from "@/app/lib/types";
 import {
   buildRemitoMessage,
@@ -64,6 +70,10 @@ export function RemitoModal({ open, onClose }: { open: boolean; onClose: () => v
   const [accesos, setAccesos] = useState<AccesoWebContacto[]>([]);
   const [clienteSel, setClienteSel] = useState<AccesoWebContacto | null>(null);
   const [markupMinorista, setMarkupMinorista] = useState<number | null>(null);
+  // Contraseña de Raúl guardada en este dispositivo ("" = hay que pedirla una vez)
+  const [pwdGuardada, setPwdGuardada] = useState(getRaulPassword);
+  const [pwdInput, setPwdInput] = useState("");
+  const pedirPassword = pwdGuardada === "";
 
   const [paso, setPaso] = useState<"form" | "generando" | "listo">("form");
   const [error, setError] = useState<string | null>(null);
@@ -88,11 +98,11 @@ export function RemitoModal({ open, onClose }: { open: boolean; onClose: () => v
 
   // Traer los contactos de ACCESOS_WEB para elegir el número destino
   useEffect(() => {
-    if (!open || modoFestival) return;
-    listarAccesosWebAction()
+    if (!open || modoFestival || !pwdGuardada) return;
+    listarAccesosWebAction(pwdGuardada)
       .then(setAccesos)
       .catch(() => setAccesos([]));
-  }, [open, modoFestival]);
+  }, [open, modoFestival, pwdGuardada]);
 
   // Traer el % de lista minorista (COSTOS!M5) para el atajo del recargo
   useEffect(() => {
@@ -174,6 +184,22 @@ export function RemitoModal({ open, onClose }: { open: boolean; onClose: () => v
 
     setPaso("generando");
 
+    // Sin contraseña guardada en este dispositivo: validarla antes de generar
+    let password = pwdGuardada;
+    if (pedirPassword) {
+      const fd = new FormData();
+      fd.set("password", pwdInput);
+      const v = await verificarPasswordRaulAction(fd).catch(() => null);
+      if (!v?.ok) {
+        setPaso("form");
+        return setError(v?.error ?? "No se pudo validar la contraseña");
+      }
+      password = pwdInput.trim().toLowerCase();
+      guardarRaulPassword(password);
+      setPwdGuardada(password);
+      setPwdInput("");
+    }
+
     const fecha = new Date();
     const cliente = modoFestival
       ? { nombre: festival.etiqueta, ciudad: festival.config.nombre, celular: cel }
@@ -196,7 +222,7 @@ export function RemitoModal({ open, onClose }: { open: boolean; onClose: () => v
       // sin imagen igual se puede enviar el texto y registrar la venta
     }
 
-    const resultado = await registrarVentaAction({
+    const resultado = await registrarVentaAction(password, {
       remito: data.numero,
       vendedor: "Raúl",
       cliente: data.cliente.nombre,
@@ -214,6 +240,11 @@ export function RemitoModal({ open, onClose }: { open: boolean; onClose: () => v
         subtotal: i.precioUnit * i.cantidad,
       })),
     });
+    if (resultado.error === "Contraseña incorrecta") {
+      // La guardada quedó vieja: que la pida la próxima vez
+      olvidarRaulPassword();
+      setPwdGuardada("");
+    }
     setRegistro(resultado);
     setPaso("listo");
   };
@@ -243,6 +274,25 @@ export function RemitoModal({ open, onClose }: { open: boolean; onClose: () => v
         {envioNum > 0
           ? `Se suma ${formatARS(envioNum)} al total del remito y queda registrado en la venta.`
           : "Opcional. Se suma al total del remito y queda registrado en la venta."}
+      </span>
+    </label>
+  );
+
+  const campoPassword = pedirPassword && (
+    <label className="block">
+      <span className={labelClass}>Tu contraseña</span>
+      <input
+        type="password"
+        value={pwdInput}
+        autoComplete="off"
+        autoCapitalize="none"
+        autoCorrect="off"
+        spellCheck={false}
+        onChange={(e) => setPwdInput(e.target.value)}
+        className={inputClass}
+      />
+      <span className="mt-1 block text-xs text-stone-400 dark:text-steel-400">
+        Se pide una sola vez en este dispositivo.
       </span>
     </label>
   );
@@ -330,6 +380,8 @@ export function RemitoModal({ open, onClose }: { open: boolean; onClose: () => v
                     + Agregar costo de envío
                   </button>
                 )}
+
+                {campoPassword}
 
                 {error && (
                   <div className="rounded-md border border-red-500/40 bg-red-500/10 text-red-500 dark:text-red-300 text-sm px-3 py-2 animate-fade-in">
@@ -453,6 +505,8 @@ export function RemitoModal({ open, onClose }: { open: boolean; onClose: () => v
                 </label>
 
                 {campoEnvio}
+
+                {campoPassword}
 
                 {error && (
                   <div className="rounded-md border border-red-500/40 bg-red-500/10 text-red-500 dark:text-red-300 text-sm px-3 py-2 animate-fade-in">
