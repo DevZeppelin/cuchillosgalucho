@@ -5,17 +5,23 @@ import Image from "next/image";
 import { useCart } from "./CartProvider";
 import { RemitoModal } from "./RemitoModal";
 import { AccesoWebModal } from "./AccesoWebModal";
-import { buildOrderMessage, buildWhatsAppUrl, esRaul, formatARS } from "@/app/lib/whatsapp";
+import { useFestival } from "./FestivalProvider";
+import { buildOrderMessage, buildWhatsAppUrl, formatARS } from "@/app/lib/whatsapp";
 
 export function CartDrawer() {
-  const { items, isOpen, close, setCantidad, remove, total, isMayorista, mayorista, clear } =
+  const { items, isOpen, close, setCantidad, remove, total, isMayorista, isRaul, mayorista, clear } =
     useCart();
+  const festival = useFestival();
   const [remitoOpen, setRemitoOpen] = useState(false);
   const [accesoOpen, setAccesoOpen] = useState(false);
 
   // Raúl (dueño) logueado como mayorista → en vez de enviarse el pedido a sí
   // mismo, genera un remito para su cliente y registra la venta en VENTAS
-  const raul = isMayorista && esRaul(mayorista?.celular ?? mayorista?.usuario);
+  const raul = isRaul;
+  // En modo festival Raúl vende rápido, a precios festival
+  const raulFestival = raul && festival.activo;
+  // El público ve precios festival si Raúl lo habilitó
+  const publicoFestival = !isMayorista && festival.activo && festival.config.preciosPublicos;
 
   useEffect(() => {
     if (!isOpen) return;
@@ -74,9 +80,13 @@ export function CartDrawer() {
         <header className="flex items-center justify-between px-6 py-5 border-b border-stone-200 dark:border-steel-700">
           <div>
             <h2 className="font-display text-2xl text-stone-900 dark:text-steel-50">Tu pedido</h2>
-            {isMayorista && (
+            {(isMayorista || publicoFestival) && (
               <p className="text-xs uppercase tracking-widest text-copper-500 dark:text-copper-400 mt-0.5">
-                Precios mayoristas
+                {raulFestival
+                  ? `Precios festival · Día ${festival.dia}`
+                  : publicoFestival
+                    ? "Precios festival"
+                    : "Precios mayoristas"}
               </p>
             )}
             {raul && (
@@ -198,7 +208,7 @@ export function CartDrawer() {
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
                   <path d="M9 12h6m-6 4h6M9 8h2m8-3v14a2 2 0 01-2 2H7a2 2 0 01-2-2V5a2 2 0 012-2h10a2 2 0 012 2z" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
                 </svg>
-                Generar remito y registrar venta
+                {raulFestival ? "Venta rápida · registrar" : "Generar remito y registrar venta"}
               </button>
             ) : (
               <button

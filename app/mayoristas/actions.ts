@@ -2,17 +2,7 @@
 
 import { getAccesoWEB, getMarkupPct } from "@/app/lib/catalogo";
 import type { AccesoWebContacto } from "@/app/lib/types";
-
-// Contraseña del panel de Raúl para agregar contactos a ACCESOS_WEB.
-// Se valida de nuevo en el Apps Script como segunda barrera.
-const PASSWORD_ACCESOS = "distribuidoraherrera@gmail.com";
-
-// La contraseña es un email, así que en el celular el teclado suele
-// capitalizar la primera letra o dejar un espacio al autocompletar.
-// Comparamos normalizado para que eso no cuente como incorrecta.
-function passwordOk(input: string): boolean {
-  return input.trim().toLowerCase() === PASSWORD_ACCESOS;
-}
+import { errorAppsScript, PASSWORD_ACCESOS, passwordOk, postAppsScript } from "@/app/lib/raulServer";
 
 export interface LoginResult {
   ok: boolean;
@@ -41,7 +31,10 @@ export interface VentaPayload {
   cliente: string;
   ciudad: string;
   celular: string;
-  total: number;
+  total: number;          // productos + envío
+  envio: number;          // costo de envío del remito (0 si no tiene)
+  festival: string;       // nombre del festival ("" fuera del modo festival)
+  diaFestival: number;    // 1, 2, 3… (0 fuera del modo festival)
   items: VentaItem[];
 }
 
@@ -121,31 +114,27 @@ export async function loginMayoristaAction(formData: FormData): Promise<LoginRes
 
 /**
  * Registra una venta (remito de Raúl) en la hoja VENTAS del Google Sheet,
- * vía el doPost del Apps Script (que crea la hoja si no existe).
+ * vía el doPost del Apps Script (que crea la hoja si no existe). Incluye el
+ * costo de envío y, en modo festival, el festival y el día.
  */
 export async function registrarVentaAction(payload: VentaPayload): Promise<VentaResult> {
-  const url = process.env.SHEETS_WEBAPP_URL;
-  if (!url) {
-    return { ok: false, error: "SHEETS_WEBAPP_URL no está configurada" };
-  }
-
   if (!payload || !Array.isArray(payload.items) || payload.items.length === 0) {
     return { ok: false, error: "La venta no tiene productos" };
   }
 
-  try {
-    const res = await fetch(url, {
-      method: "POST",
-      // text/plain evita el redirect-preflight de Apps Script; el body es JSON igual
-      headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify({ accion: "venta", ...payload }),
-      cache: "no-store",
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const envio = Math.max(0, Math.round(Number(payload.envio) || 0));
+  const diaFestival = Math.max(0, Math.round(Number(payload.diaFestival) || 0));
 
-    const data = await res.json().catch(() => null);
+  try {
+    const data = await postAppsScript<{ ok?: boolean; error?: string }>({
+      accion: "venta",
+      ...payload,
+      envio,
+      festival: String(payload.festival ?? "").trim(),
+      diaFestival,
+    });
     if (!data?.ok) {
-      return { ok: false, error: data?.error ?? "El Apps Script rechazó la venta" };
+      return { ok: false, error: errorAppsScript(data?.error, "El Apps Script rechazó la venta") };
     }
     return { ok: true };
   } catch (err) {
@@ -197,29 +186,16 @@ export async function agregarAccesoWebAction(
   if (!ciudad) return { ok: false, error: "Ingresá la ciudad" };
   if (celular.length < 8) return { ok: false, error: "El celular no parece válido" };
 
-  const url = process.env.SHEETS_WEBAPP_URL;
-  if (!url) {
-    return { ok: false, error: "SHEETS_WEBAPP_URL no está configurada" };
-  }
-
   try {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify({
-        accion: "acceso_web",
-        password: PASSWORD_ACCESOS,
-        nombre,
-        celular,
-        ciudad,
-      }),
-      cache: "no-store",
+    const data = await postAppsScript<{ ok?: boolean; error?: string }>({
+      accion: "acceso_web",
+      password: PASSWORD_ACCESOS,
+      nombre,
+      celular,
+      ciudad,
     });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-
-    const data = await res.json().catch(() => null);
     if (!data?.ok) {
-      return { ok: false, error: data?.error ?? "El Apps Script rechazó el contacto" };
+      return { ok: false, error: errorAppsScript(data?.error, "El Apps Script rechazó el contacto") };
     }
     return { ok: true };
   } catch (err) {

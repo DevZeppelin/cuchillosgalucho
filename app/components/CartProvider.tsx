@@ -9,6 +9,9 @@ import {
   useState,
 } from "react";
 import type { CartItem, Product, WholesaleSession } from "@/app/lib/types";
+import { precioFestivalAplicado, type RolPrecio } from "@/app/lib/festival";
+import { esRaul } from "@/app/lib/whatsapp";
+import { useFestival } from "./FestivalProvider";
 
 interface CartContextValue {
   items: CartItem[];
@@ -16,7 +19,11 @@ interface CartContextValue {
   total: number;
   isOpen: boolean;
   isMayorista: boolean;
+  /** Raúl (dueño) logueado: panel de vendedor, remitos, modo festival */
+  isRaul: boolean;
   mayorista: WholesaleSession | null;
+  /** Ya se leyó la sesión/carrito guardados en este dispositivo */
+  hydrated: boolean;
   add: (product: Product, cantidad?: number) => void;
   remove: (productId: string) => void;
   setCantidad: (productId: string, cantidad: number) => void;
@@ -32,8 +39,15 @@ const CartContext = createContext<CartContextValue | null>(null);
 const STORAGE_KEY = "galucho.cart.v1";
 const SESSION_KEY = "galucho.mayorista.v1";
 
-function priceFor(product: Product, isMayorista: boolean): number {
-  if (isMayorista && product.precioMayorista) return product.precioMayorista;
+/**
+ * Precio unitario según quién compra. En modo festival, Raúl (y el público,
+ * si así lo configuró) cobra el precio festival; fuera del festival, el
+ * mayorista paga su precio y el resto el de lista.
+ */
+function priceFor(product: Product, rol: RolPrecio): number {
+  const festival = precioFestivalAplicado(product, rol);
+  if (festival != null) return festival;
+  if (rol.isMayorista && product.precioMayorista) return product.precioMayorista;
   return product.precio;
 }
 
@@ -42,6 +56,15 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   const [isOpen, setIsOpen] = useState(false);
   const [mayorista, setMayoristaState] = useState<WholesaleSession | null>(null);
   const [hydrated, setHydrated] = useState(false);
+  const festival = useFestival();
+
+  const isMayorista = !!mayorista;
+  const isRaul = isMayorista && esRaul(mayorista?.celular ?? mayorista?.usuario);
+  const festivalActivo = festival.activo ? festival.config : null;
+  const rol = useMemo<RolPrecio>(
+    () => ({ isMayorista, isRaul, festivalActivo }),
+    [isMayorista, isRaul, festivalActivo],
+  );
 
   // Hidratar desde localStorage
   useEffect(() => {
@@ -69,13 +92,14 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
   }, [items, hydrated]);
 
-  // Re-precificar items cuando cambia el rol mayorista/minorista
+  // Re-precificar items cuando cambia el rol (mayorista/minorista/Raúl) o
+  // cuando el festival empieza o termina
   useEffect(() => {
     if (!hydrated) return;
     setItems((curr) =>
-      curr.map((i) => ({ ...i, precioUnit: priceFor(i.product, !!mayorista) })),
+      curr.map((i) => ({ ...i, precioUnit: priceFor(i.product, rol) })),
     );
-  }, [mayorista, hydrated]);
+  }, [rol, hydrated]);
 
   const add = useCallback(
     (product: Product, cantidad = 1) => {
@@ -91,12 +115,12 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
           {
             product,
             cantidad,
-            precioUnit: priceFor(product, !!mayorista),
+            precioUnit: priceFor(product, rol),
           },
         ];
       });
     },
-    [mayorista],
+    [rol],
   );
 
   const remove = useCallback((productId: string) => {
@@ -141,8 +165,10 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     cantidad,
     total,
     isOpen,
-    isMayorista: !!mayorista,
+    isMayorista,
+    isRaul,
     mayorista,
+    hydrated,
     add,
     remove,
     setCantidad,

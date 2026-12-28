@@ -4,6 +4,9 @@ import { useCallback, useMemo, useState } from "react";
 import type { Product } from "@/app/lib/types";
 import { groupProducts } from "@/app/lib/groupProducts";
 import { ProductCard } from "./ProductCard";
+import { useCart } from "./CartProvider";
+import { useFestival } from "./FestivalProvider";
+import { etiquetaFestival, formatFechaCorta } from "@/app/lib/festival";
 
 interface CatalogGridProps {
   products: Product[];
@@ -43,6 +46,11 @@ export function CatalogGrid({ products, showPriceMayorista }: CatalogGridProps) 
   );
   const [busqueda, setBusqueda] = useState("");
   const [fading, setFading]     = useState(false);
+  const { isMayorista }         = useCart();
+  const festival                = useFestival();
+  // Aviso de precios festival para el público (los mayoristas no lo ven)
+  const avisoFestival =
+    festival.activo && festival.config.preciosPublicos && !isMayorista && !showPriceMayorista;
 
   const grouped = useMemo(() => groupProducts(products), [products]);
   const hayDestacados = useMemo(() => grouped.some((g) => g.destacado), [grouped]);
@@ -102,6 +110,17 @@ export function CatalogGrid({ products, showPriceMayorista }: CatalogGridProps) 
 
   return (
     <div>
+      {avisoFestival && (
+        <div className="mb-6 rounded-xl border border-copper-400/50 bg-copper-500/10 px-4 py-3 text-center">
+          <p className="text-[11px] uppercase tracking-[0.3em] font-semibold text-copper-600 dark:text-copper-300">
+            {etiquetaFestival(festival.config.nombre, 0)}
+          </p>
+          <p className="mt-1 text-sm text-stone-600 dark:text-steel-200">
+            Precios especiales de festival hasta el {formatFechaCorta(festival.config.fin)}.
+          </p>
+        </div>
+      )}
+
       {/* Buscador */}
       <div className="relative mb-5 group">
         <div

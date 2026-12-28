@@ -1,11 +1,11 @@
 /**
  * Genera la imagen PNG del remito (flujo de Raúl) con canvas en el navegador:
  * encabezado con logo, datos del cliente y tabla con cantidad, precio
- * unitario, subtotal por ítem y total.
+ * unitario, subtotal por ítem, envío (si tiene) y total.
  */
 
 import type { RemitoData } from "./whatsapp";
-import { formatARS } from "./whatsapp";
+import { formatARS, subtotalProductos } from "./whatsapp";
 
 const W = 1000;
 const MARGIN = 48;
@@ -40,7 +40,8 @@ function truncar(ctx: CanvasRenderingContext2D, texto: string, maxWidth: number)
 
 export async function generarRemitoImagen(remito: RemitoData): Promise<Blob> {
   const rows = remito.items;
-  const H = 150 + 190 + 48 + rows.length * ROW_H + 200;
+  const conEnvio = remito.envio > 0;
+  const H = 150 + 190 + 48 + rows.length * ROW_H + 200 + (conEnvio ? 64 : 0);
 
   const canvas = document.createElement("canvas");
   const scale = 2; // 2x para que el PNG se vea nítido en pantallas retina
@@ -89,7 +90,13 @@ export async function generarRemitoImagen(remito: RemitoData): Promise<Blob> {
   y += 26;
   ctx.font = "16px Arial, sans-serif";
   ctx.fillStyle = COLOR_SUAVE;
-  ctx.fillText(`${remito.cliente.ciudad}  ·  Cel: ${remito.cliente.celular}`, MARGIN, y);
+  const detalleCliente = [
+    remito.cliente.ciudad,
+    remito.cliente.celular ? `Cel: ${remito.cliente.celular}` : "",
+  ]
+    .filter(Boolean)
+    .join("  ·  ");
+  if (detalleCliente) ctx.fillText(detalleCliente, MARGIN, y);
   y += 36;
 
   /* ── Tabla ── */
@@ -145,6 +152,26 @@ export async function generarRemitoImagen(remito: RemitoData): Promise<Blob> {
     ctx.moveTo(MARGIN, y);
     ctx.lineTo(W - MARGIN, y);
     ctx.stroke();
+  }
+
+  /* ── Envío ── */
+  if (conEnvio) {
+    y += 30;
+    ctx.textAlign = "right";
+    ctx.fillStyle = COLOR_SUAVE;
+    ctx.font = "bold 14px Arial, sans-serif";
+    ctx.fillText("PRODUCTOS", colUnit, y);
+    ctx.fillStyle = COLOR_TEXTO;
+    ctx.font = "16px Arial, sans-serif";
+    ctx.fillText(formatARS(subtotalProductos(remito)), colSub - 16, y);
+    y += 30;
+    ctx.fillStyle = COLOR_SUAVE;
+    ctx.font = "bold 14px Arial, sans-serif";
+    ctx.fillText("ENVÍO", colUnit, y);
+    ctx.fillStyle = COLOR_TEXTO;
+    ctx.font = "16px Arial, sans-serif";
+    ctx.fillText(formatARS(remito.envio), colSub - 16, y);
+    y += 4;
   }
 
   /* ── Total ── */

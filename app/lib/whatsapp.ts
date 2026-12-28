@@ -87,20 +87,33 @@ export interface RemitoData {
   fecha: Date;
   cliente: RemitoCliente;
   items: CartItem[];
-  total: number;
+  envio: number;   // costo de envío (0 si no tiene)
+  total: number;   // productos + envío
 }
 
-/** Número de remito legible basado en fecha y hora: "20260718-1432" */
+/** Suma de los productos del remito (sin envío) */
+export function subtotalProductos(remito: RemitoData): number {
+  return remito.items.reduce((sum, i) => sum + i.precioUnit * i.cantidad, 0);
+}
+
+/**
+ * Número de remito legible basado en fecha y hora: "20260718-143205".
+ * Lleva segundos: en el festival se hacen varios remitos por minuto.
+ */
 export function generarNumeroRemito(fecha: Date = new Date()): string {
   const p = (n: number) => String(n).padStart(2, "0");
-  return `${fecha.getFullYear()}${p(fecha.getMonth() + 1)}${p(fecha.getDate())}-${p(fecha.getHours())}${p(fecha.getMinutes())}`;
+  return `${fecha.getFullYear()}${p(fecha.getMonth() + 1)}${p(fecha.getDate())}-${p(fecha.getHours())}${p(fecha.getMinutes())}${p(fecha.getSeconds())}`;
 }
 
 export function buildRemitoMessage(remito: RemitoData): string {
   const lineas: string[] = [];
   lineas.push(`*Remito Nº ${remito.numero} — Cuchillos Galucho*`);
   lineas.push(`Fecha: ${remito.fecha.toLocaleDateString("es-AR")}`);
-  lineas.push(`Cliente: ${remito.cliente.nombre} — ${remito.cliente.ciudad}`);
+  lineas.push(
+    remito.cliente.ciudad
+      ? `Cliente: ${remito.cliente.nombre} — ${remito.cliente.ciudad}`
+      : `Cliente: ${remito.cliente.nombre}`,
+  );
   lineas.push("");
   lineas.push("*Detalle:*");
   for (const item of remito.items) {
@@ -112,6 +125,10 @@ export function buildRemitoMessage(remito: RemitoData): string {
     );
   }
   lineas.push("");
+  if (remito.envio > 0) {
+    lineas.push(`Productos: ${formatARS(subtotalProductos(remito))}`);
+    lineas.push(`Envío: ${formatARS(remito.envio)}`);
+  }
   lineas.push(`*Total: ${formatARS(remito.total)}*`);
   lineas.push("");
   lineas.push("¡Gracias por tu compra!");

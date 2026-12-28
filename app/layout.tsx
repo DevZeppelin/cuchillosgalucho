@@ -7,6 +7,9 @@ import { Header } from "@/app/components/Header";
 import { Footer } from "@/app/components/Footer";
 import { WhatsAppFab } from "@/app/components/WhatsAppFab";
 import { CartDrawer } from "@/app/components/CartDrawer";
+import { FestivalProvider } from "@/app/components/FestivalProvider";
+import { getFestivalConfig } from "@/app/lib/catalogo";
+import { fechaAR } from "@/app/lib/festival";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -34,9 +37,12 @@ export const metadata: Metadata = {
   },
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
+  // Modo festival: la config viene del sheet (hoja FESTIVAL, cache de 1 min)
+  const festival = await getFestivalConfig();
+
   return (
     <html
       lang="es"
@@ -53,13 +59,15 @@ export default function RootLayout({
       </head>
       <body className="min-h-screen flex flex-col">
         <ThemeProvider>
-          <CartProvider>
-            <Header />
-            <main className="flex-1">{children}</main>
-            <Footer />
-            <CartDrawer />
-            <WhatsAppFab />
-          </CartProvider>
+          <FestivalProvider initialConfig={festival} hoyInicial={fechaAR()}>
+            <CartProvider>
+              <Header />
+              <main className="flex-1">{children}</main>
+              <Footer />
+              <CartDrawer />
+              <WhatsAppFab />
+            </CartProvider>
+          </FestivalProvider>
         </ThemeProvider>
       </body>
     </html>

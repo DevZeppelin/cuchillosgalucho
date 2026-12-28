@@ -37,6 +37,7 @@
  */
 
 import { MOCK_PRODUCTS } from "./products";
+import { FESTIVAL_VACIO, normalizarFestival } from "./festival";
 
 const PLACEHOLDER_IMG = "/logo.png";
 
@@ -364,6 +365,44 @@ export async function getMarkupPct(url) {
     console.error("[catalogo] No se pudo leer el markup (COSTOS!M5):", err?.message ?? err);
   }
   return MARKUP_PCT_DEFAULT;
+}
+
+// Tag de cache de la config del festival: guardarFestivalAction lo invalida
+// (updateTag) para que el cambio se vea al instante.
+export const FESTIVAL_TAG = "festival";
+
+// La config del festival se revisa cada minuto (aunque nadie la cambie desde
+// el panel): así el festival arranca y termina solo, a horario, por fecha.
+const FESTIVAL_REVALIDATE_SECONDS = 60;
+
+/**
+ * Lee la config del modo festival (hoja FESTIVAL) vía ?config=festival.
+ * Con `fresh: true` saltea la cache (panel de Raúl). Si falla, devuelve el
+ * festival desactivado: la web sigue andando con los precios normales.
+ *
+ * @param {{ fresh?: boolean }} [opts]
+ * @returns {Promise<import("./festival").FestivalConfig>}
+ */
+export async function getFestivalConfig({ fresh = false } = {}) {
+  const url = process.env.SHEETS_WEBAPP_URL;
+  if (!url) return FESTIVAL_VACIO;
+
+  try {
+    const res = await fetch(
+      `${url}?config=festival`,
+      fresh
+        ? { cache: "no-store" }
+        : { next: { revalidate: FESTIVAL_REVALIDATE_SECONDS, tags: [FESTIVAL_TAG] } },
+    );
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const raw = await res.json();
+    // Apps Script viejo (sin ?config=festival) devuelve el inventario: un array
+    if (!raw || Array.isArray(raw) || raw.error) return FESTIVAL_VACIO;
+    return normalizarFestival(raw);
+  } catch (err) {
+    console.error("[festival] No se pudo leer la config:", err?.message ?? err);
+    return FESTIVAL_VACIO;
+  }
 }
 
 /** @returns {Promise<import("./types").Product[]>} */

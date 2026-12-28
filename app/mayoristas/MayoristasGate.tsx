@@ -1,8 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useCart } from "@/app/components/CartProvider";
+import { useFestival } from "@/app/components/FestivalProvider";
 import { CatalogGrid } from "@/app/components/CatalogGrid";
+import { PanelRaul } from "./PanelRaul";
 import {
   loginMayoristaAction,
   verificarPasswordRaulAction,
@@ -18,7 +20,13 @@ import {
 import { guardarRaulPassword, tieneRaulPassword } from "@/app/lib/raulAuth";
 
 export function MayoristasGate({ products }: { products: Product[] }) {
-  const { isMayorista, mayorista, setMayorista, clear } = useCart();
+  const { isMayorista, isRaul, mayorista, setMayorista, clear } = useCart();
+  const festival = useFestival();
+  // Familias (categorías) del catálogo, para el % por familia del festival
+  const categorias = useMemo(
+    () => Array.from(new Set(products.map((p) => p.categoria).filter(Boolean))),
+    [products],
+  );
   const [celular, setCelular] = useState("");
   const [passwordRaul, setPasswordRaul] = useState("");
   const [paso, setPaso] = useState<"celular" | "password">("celular");
@@ -112,7 +120,9 @@ export function MayoristasGate({ products }: { products: Product[] }) {
                 </em>
               </h2>
               <p className="mt-3 text-steel-300 text-sm">
-                Estás viendo el catálogo con precios mayoristas exclusivos.
+                {isRaul && festival.activo
+                  ? `Modo festival activo (${festival.etiqueta}): el catálogo muestra los precios festival.`
+                  : "Estás viendo el catálogo con precios mayoristas exclusivos."}
               </p>
             </div>
             <div className="flex flex-col items-start md:items-end gap-3">
@@ -134,6 +144,8 @@ export function MayoristasGate({ products }: { products: Product[] }) {
             </div>
           </div>
         </div>
+
+        {isRaul && <PanelRaul categorias={categorias} />}
 
         {/* Catálogo mayorista */}
         <div>

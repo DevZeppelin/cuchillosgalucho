@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import { useCart } from "./CartProvider";
+import { useFestival } from "./FestivalProvider";
+import { precioFestivalAplicado } from "@/app/lib/festival";
 import { ProductImageCarousel } from "./ProductImageCarousel";
 import { formatARS } from "@/app/lib/whatsapp";
 import type { GroupedProduct, SizeOption } from "@/app/lib/types";
@@ -13,15 +15,38 @@ interface ProductCardProps {
 }
 
 export function ProductCard({ product, showPriceMayorista, badge }: ProductCardProps) {
-  const { add, isMayorista } = useCart();
+  const { add, isMayorista, isRaul } = useCart();
+  const festival = useFestival();
   const [selectedSize, setSelectedSize] = useState<SizeOption>(product.sizes[0]);
 
   const imagenes = product.imagenes && product.imagenes.length > 0 ? product.imagenes : [product.imagen];
   const vistaMayorista = showPriceMayorista || isMayorista;
-  // Producto "solo minorista": en la vista mayorista no tiene precio.
-  const sinPrecioMayorista = vistaMayorista && !!selectedSize.soloMinorista;
-  const useMayPrice = vistaMayorista && !!selectedSize.precioMayorista;
-  const precio = useMayPrice ? selectedSize.precioMayorista! : selectedSize.precio;
+
+  // Modo festival: Raúl (y el público, si lo habilitó) ve el precio festival
+  const precioFest = precioFestivalAplicado(
+    {
+      categoria: product.categoria,
+      precio: selectedSize.precio,
+      precioMayorista: selectedSize.precioMayorista,
+      soloMinorista: selectedSize.soloMinorista,
+    },
+    {
+      isMayorista: vistaMayorista,
+      isRaul,
+      festivalActivo: festival.activo ? festival.config : null,
+    },
+  );
+  // Precio de lista tachado al lado del festival (solo si es más barato)
+  const precioTachado =
+    precioFest != null && !vistaMayorista && precioFest < selectedSize.precio
+      ? selectedSize.precio
+      : null;
+
+  // Producto "solo minorista": en la vista mayorista no tiene precio
+  // (salvo Raúl en el festival, que lo vende a su precio de lista).
+  const sinPrecioMayorista = vistaMayorista && !!selectedSize.soloMinorista && precioFest == null;
+  const useMayPrice = precioFest == null && vistaMayorista && !!selectedSize.precioMayorista;
+  const precio = precioFest ?? (useMayPrice ? selectedSize.precioMayorista! : selectedSize.precio);
 
   function handleAdd() {
     add({
@@ -36,6 +61,7 @@ export function ProductCard({ product, showPriceMayorista, badge }: ProductCardP
       descripcionLarga: "",
       precio: selectedSize.precio,
       precioMayorista: selectedSize.precioMayorista,
+      soloMinorista: selectedSize.soloMinorista,
       hojaCm: selectedSize.cm,
       materiales: product.materiales,
       imagen: product.imagen,
@@ -122,14 +148,27 @@ export function ProductCard({ product, showPriceMayorista, badge }: ProductCardP
         <div className="flex items-center justify-between gap-2 pt-2 border-t border-stone-100 dark:border-steel-800/60">
           <div className="flex-1 min-w-0">
             <p className="text-[10px] uppercase tracking-widest text-stone-400 dark:text-steel-500 mb-0.5">
-              {sinPrecioMayorista ? "Mayorista" : useMayPrice ? "Precio mayorista" : "Precio"}
+              {sinPrecioMayorista
+                ? "Mayorista"
+                : precioFest != null
+                  ? "Precio festival"
+                  : useMayPrice
+                    ? "Precio mayorista"
+                    : "Precio"}
             </p>
             {sinPrecioMayorista ? (
               <p className="text-sm text-stone-400 dark:text-steel-400 italic">Sin precio</p>
             ) : selectedSize.precio > 0 ? (
-              <p className="font-sans text-[1.35rem] leading-none font-bold tracking-tight text-gradient-copper tabular-nums truncate">
-                {formatARS(precio!)}
-              </p>
+              <>
+                {precioTachado != null && (
+                  <p className="text-xs text-stone-400 dark:text-steel-500 line-through tabular-nums leading-none mb-1">
+                    {formatARS(precioTachado)}
+                  </p>
+                )}
+                <p className="font-sans text-[1.35rem] leading-none font-bold tracking-tight text-gradient-copper tabular-nums truncate">
+                  {formatARS(precio!)}
+                </p>
+              </>
             ) : (
               <p className="text-sm text-stone-400 dark:text-steel-400 italic">Consultar</p>
             )}
